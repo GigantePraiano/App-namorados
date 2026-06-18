@@ -1,0 +1,160 @@
+let currentUser = null;
+let coupleId = null;
+let myRole = null; // 'user1' or 'user2'
+
+async function login() {
+  const email = document.getElementById('login-email').value.trim();
+  const password = document.getElementById('login-password').value;
+  const errEl = document.getElementById('auth-error');
+  errEl.classList.add('hidden');
+
+  if (!email || !password) { showError(errEl, 'preencha e-mail e senha'); return; }
+
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) { showError(errEl, 'e-mail ou senha incorretos'); return; }
+  currentUser = data.user;
+  await afterAuth();
+}
+
+async function register() {
+  const name = document.getElementById('reg-name').value.trim();
+  const email = document.getElementById('reg-email').value.trim();
+  const password = document.getElementById('reg-password').value;
+  const errEl = document.getElementById('auth-error');
+  errEl.classList.add('hidden');
+
+  if (!name || !email || !password) { showError(errEl, 'preencha todos os campos'); return; }
+  if (password.length < 6) { showError(errEl, 'senha deve ter pelo menos 6 caracteres'); return; }
+
+  const { data, error } = await supabase.auth.signUp({ email, password });
+  if (error) { showError(errEl, error.message); return; }
+  currentUser = data.user;
+
+  // Create profile
+  await supabase.from('profiles').upsert({
+    id: currentUser.id,
+    name,
+    email,
+    invite_code: generateCode(),
+    created_at: new Date().toISOString()
+  });
+
+  await afterAuth();
+}
+
+async function afterAuth() {
+  document.getElementById('auth-screen').classList.add('hidden');
+
+  // Check if already in a couple
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('*, couple_id')
+    .eq('id', currentUser.id)
+    .single();
+
+  if (!profile) {
+    // create profile if missing
+    const code = generateCode();
+    await supabase.from('profiles').insert({
+      id: currentUser.id,
+      name: currentUser.email.split('@')[0],
+      email: currentUser.email,
+      invite_code: code,
+      created_at: new Date().toISOString()
+    });
+    showSetupScreen();
+    return;
+  }
+
+  if (!profile.couple_id) {
+    showSetupScreen(profile.invite_code);
+    return;
+  }
+
+  coupleId = profile.couple_id;
+  await loadApp();
+}
+
+function showSetupScreen(code) {
+  document.getElementById('setup-screen').classList.remove('hidden');
+  if (code) document.getElementById('my-invite-code').textContent = code;
+  else loadMyCode();
+}
+
+async function loadMyCode() {
+  const { data } = await supabase.from('profiles').select('invite_code').eq('id', currentUser.id).single();
+  if (data) document.getElementById('my-invite-code').textContent = data.invite_code;
+}
+
+async function copyInviteCode() {
+  const code = document.getElementById('my-invite-code').textContent;
+  try {
+    await navigator.clipboard.writeText(code);
+    showToast('código copiado! manda pro seu amor 💌');
+  } catch {
+    showToast('código: ' + code);
+  }
+}
+
+async function connectPartner() {
+  const code = document.getElementById('partner-code-input').value.trim().toUpperCase();
+  const errEl = document.getElementById('setup-error');
+  const sucEl = document.getElementById('setup-success');
+  errEl.classList.add('hidden'); sucEl.classList.add('hidden');
+
+  if (!code || code.length !== 6) { showError(errEl, 'código inválido — deve ter 6 caracteres'); return; }
+
+  // Find partner by invite code
+  const { data: partner } = await supabase
+    .from('profiles')
+    .select('id, couple_id, invite_code')
+    .eq('invite_code', code)
+    .single();
+
+  if (!partner) { showError(errEl, 'código não encontrado'); return; }
+  if (partner.id === currentUser.id) { showError(errEl, 'esse é o seu próprio código 😅'); return; }
+  if (partner.couple_id) { showError(errEl, 'esse usuário já está em um casal'); return; }
+
+  // Create couple
+  const newCoupleId = crypto.randomUUID();
+  await supabase.from('couples').insert({ id: newCoupleId, user1_id: currentUser.id, user2_id: partner.id, created_at: new Date().toISOString() });
+  await supabase.from('profiles').update({ couple_id: newCoupleId }).eq('id', currentUser.id);
+  await supabase.from('profiles').update({ couple_id: newCoupleId }).eq('id', partner.id);
+
+  coupleId = newCoupleId;
+  sucEl.textContent = 'casal conectado! 💑';
+  sucEl.classList.remove('hidden');
+
+  setTimeout(async () => {
+    document.getElementById('setup-screen').classList.add('hidden');
+    await loadApp();
+  }, 1500);
+}
+
+function showLogin() {
+  document.getElementById('auth-login').classList.remove('hidden');
+  document.getElementById('auth-register').classList.add('hidden');
+}
+
+function showRegister() {
+  document.getElementById('auth-login').classList.add('hidden');
+  document.getElementById('auth-register').classList.remove('hidden');
+}
+
+function showError(el, msg) {
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+function generateCode() {
+  return Math.random().toString(36).substring(2, 8).toUpperCase();
+}
+
+// Auto-login on load
+window.addEventListener('DOMContentLoaded', async () => {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (session) {
+    currentUser = session.user;
+    await afterAuth();
+  }
+});
